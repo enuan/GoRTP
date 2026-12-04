@@ -1108,30 +1108,39 @@ type SessionStats struct {
 }
 
 func (rs *Session) GetStats() SessionStats {
-	stats := SessionStats{
-		Tstamp: time.Now(),
-	}
+	return sampleSessionStats(rs.snapshotStreams)
+}
 
-	inbound, outbound := rs.snapshotStreams()
-	if len(inbound) > 0 {
-		stats.Inbound = make([]StreamStats, 0, len(inbound))
-		for _, entry := range inbound {
-			stats.Inbound = append(stats.Inbound, buildStreamStats(entry.stream))
+func sampleSessionStats(snapshot func() (inbound, outbound []streamEntry)) SessionStats {
+	tstamp := time.Now()
+	inbound, outbound := snapshot()
+	return SessionStats{
+		Tstamp:   tstamp,
+		Inbound:  sampleStreamStats(inbound, InputStream),
+		Outbound: sampleStreamStats(outbound, OutputStream),
+	}
+}
+
+func sampleStreamStats(entries []streamEntry, direction int) []StreamStats {
+	if len(entries) == 0 {
+		return nil
+	}
+	stats := make([]StreamStats, 0, len(entries))
+	for _, entry := range entries {
+		sample, currentDirection := buildStreamStats(entry.stream)
+		if currentDirection == direction {
+			stats = append(stats, sample)
 		}
 	}
-
-	if len(outbound) > 0 {
-		stats.Outbound = make([]StreamStats, 0, len(outbound))
-		for _, entry := range outbound {
-			stats.Outbound = append(stats.Outbound, buildStreamStats(entry.stream))
-		}
-	}
-
 	return stats
 }
 
-func buildStreamStats(str *SsrcStream) StreamStats {
+// buildStreamStats reads the counters and the stream's direction together:
+// collision handling can change the direction after the snapshot.
+func buildStreamStats(str *SsrcStream) (StreamStats, int) {
 	str.RLock()
+	defer str.RUnlock()
+
 	stats := StreamStats{
 		Ssrc:            str.ssrc,
 		PayloadType:     str.payloadType,
@@ -1152,6 +1161,5 @@ func buildStreamStats(str *SsrcStream) StreamStats {
 	} else {
 		stats.PacketsReceivedAtReport = stats.PacketsReceived
 	}
-	str.RUnlock()
-	return stats
+	return stats, str.streamType
 }

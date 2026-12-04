@@ -78,8 +78,8 @@ func TestReadRecvReportKeepsSignedPacketsLost(t *testing.T) {
 	if got := str.statistics.packetCount; got != 1001 {
 		t.Fatalf("packetCount = %d, want 1001", got)
 	}
-	if got := buildStreamStats(str).PacketsLost; got != -1 {
-		t.Fatalf("StreamStats.PacketsLost = %d, want -1", got)
+	if stats, _ := buildStreamStats(str); stats.PacketsLost != -1 {
+		t.Fatalf("StreamStats.PacketsLost = %d, want -1", stats.PacketsLost)
 	}
 }
 
@@ -225,13 +225,13 @@ func TestReadRecvReportRecordsPeerReportTime(t *testing.T) {
 	own := &Address{IpAddr: net.ParseIP("127.0.0.1"), DataPort: 5000, CtrlPort: 5001}
 	str := newSsrcStreamOut(own, ssrc, startSeqNo)
 
-	if got := buildStreamStats(str).LastPeerReport; got != 0 {
-		t.Fatalf("LastPeerReport = %d before any report, want 0", got)
+	if stats, _ := buildStreamStats(str); stats.LastPeerReport != 0 {
+		t.Fatalf("LastPeerReport = %d before any report, want 0", stats.LastPeerReport)
 	}
 
 	str.readRecvReport(buildRecvReport(ssrc, 0, uint32(startSeqNo)+99))
 
-	if got := buildStreamStats(str).LastPeerReport; got == 0 {
+	if stats, _ := buildStreamStats(str); stats.LastPeerReport == 0 {
 		t.Fatal("LastPeerReport = 0 after a receiver report, want the reception time")
 	}
 }

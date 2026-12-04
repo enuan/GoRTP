@@ -194,6 +194,10 @@ func (rs *Session) rtcpService(ti, td int64) {
 			for _, entry := range streamsOut {
 				str := entry.stream
 				str.Lock()
+				if str.streamType != OutputStream {
+					str.Unlock()
+					continue
+				}
 				switch str.streamStatus {
 				case active:
 					outActive++
@@ -293,42 +297,10 @@ func (rs *Session) rtcpService(ti, td int64) {
 				str.Unlock()
 			}
 
-			// send XR DLRR for each active sender
-			// https://datatracker.ietf.org/doc/html/rfc3611#section-4.5
-			var (
-				ssrc  uint32
-				dlrrs [][3]uint32
-			)
-			rc, rcOffset := newCtrlPacket()
-			rc.SetType(0, RtcpXr)
-			rc.addHeaderSsrc(rcOffset, 0)
-			for _, entry := range streamsOut {
-				str := entry.stream
-				str.Lock()
-				if str.streamStatus == active {
-					if ssrc == 0 {
-						ssrc = str.ssrc
-					}
-					dlrrs = append(dlrrs, [3]uint32{
-						str.ssrc,
-						str.statistics.lastRtcpExtRefNtpTime,
-						func() uint32 {
-							if str.statistics.lastRtcpExtRefRecvTime == 0 {
-								return 0
-							}
-							return uint32(time.Duration(ts-str.statistics.lastRtcpExtRefRecvTime).Seconds() * 65536)
-						}(),
-					})
-				}
-				str.Unlock()
-			}
-			if ssrc > 0 && len(dlrrs) > 0 {
-				rc.SetSsrc(0, ssrc)
-				rc.addExtDlrrBlock(dlrrs)
-				rc.SetLength(0, uint16(rc.InUse()/4-1))
+			if rc := buildDlrrReport(streamsOut, ts); rc != nil {
 				rs.WriteCtrl(rc)
+				rc.FreePacket()
 			}
-			rc.FreePacket()
 		case cmd = <-rtcpCtrlChan:
 			switch cmd & rtcpCtrlCmdMask {
 			case rtcpStopService:
@@ -350,6 +322,36 @@ func (rs *Session) rtcpService(ti, td int64) {
 	rs.Lock()
 	rs.rtcpServiceActive = false
 	rs.Unlock()
+}
+
+// buildDlrrReport builds an XR DLRR report for active output streams (RFC 3611 §4.5).
+func buildDlrrReport(streamsOut []streamEntry, ts int64) *CtrlPacket {
+	var ssrc uint32
+	var dlrrs [][3]uint32
+	for _, entry := range streamsOut {
+		str := entry.stream
+		str.RLock()
+		if str.streamType == OutputStream && str.streamStatus == active {
+			if ssrc == 0 {
+				ssrc = str.ssrc
+			}
+			var delay uint32
+			if receivedAt := str.statistics.lastRtcpExtRefRecvTime; receivedAt != 0 {
+				delay = uint32(time.Duration(ts-receivedAt).Seconds() * 65536)
+			}
+			dlrrs = append(dlrrs, [3]uint32{str.ssrc, str.statistics.lastRtcpExtRefNtpTime, delay})
+		}
+		str.RUnlock()
+	}
+	if ssrc == 0 {
+		return nil
+	}
+	rc, offset := newCtrlPacket()
+	rc.SetType(0, RtcpXr)
+	rc.addHeaderSsrc(offset, ssrc)
+	rc.addExtDlrrBlock(dlrrs)
+	rc.SetLength(0, uint16(rc.InUse()/4-1))
+	return rc
 }
 
 // buildRtcpPkt creates an RTCP compound and fills it with a SR or RR packet.
