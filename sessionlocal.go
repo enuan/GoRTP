@@ -75,6 +75,39 @@ type remoteMap map[uint32]*Address
 
 type conflictMap map[uint32]*conflictAddr
 
+type streamEntry struct {
+	index  uint32
+	stream *SsrcStream
+}
+
+// snapshotStreams copies the map entries so callers can lock individual
+// streams without holding the map lock.
+func (rs *Session) snapshotStreams() (inbound, outbound []streamEntry) {
+	rs.streamsMapMutex.RLock()
+	defer rs.streamsMapMutex.RUnlock()
+
+	inbound = make([]streamEntry, 0, len(rs.streamsIn))
+	for index, stream := range rs.streamsIn {
+		inbound = append(inbound, streamEntry{index: index, stream: stream})
+	}
+	outbound = make([]streamEntry, 0, len(rs.streamsOut))
+	for index, stream := range rs.streamsOut {
+		outbound = append(outbound, streamEntry{index: index, stream: stream})
+	}
+	return inbound, outbound
+}
+
+// removeStream runs after the stream lock is released. Packet lookups take
+// the map lock before locking a stream, and an index can already hold a
+// replacement after a collision.
+func (rs *Session) removeStream(streams map[uint32]*SsrcStream, entry streamEntry) {
+	rs.streamsMapMutex.Lock()
+	defer rs.streamsMapMutex.Unlock()
+	if streams[entry.index] == entry.stream {
+		delete(streams, entry.index)
+	}
+}
+
 // rtcpService provides the RTCP service and sends RTCP reports at computed intervals.
 func (rs *Session) rtcpService(ti, td int64) {
 	granularity := time.Duration(250e6) // 250 ms
@@ -105,11 +138,10 @@ func (rs *Session) rtcpService(ti, td int64) {
 			var outActive, inActive int // Counts all members in active state
 			var inActiveSinceLastRR int
 
-			rs.streamsMapMutex.RLock()
-			streamsIn := rs.streamsIn
-			rs.streamsMapMutex.RUnlock()
-
-			for idx, str := range streamsIn {
+			streamsIn, streamsOut := rs.snapshotStreams()
+			for _, entry := range streamsIn {
+				str := entry.stream
+				remove := false
 				str.Lock()
 				switch str.streamStatus {
 				case active:
@@ -140,30 +172,27 @@ func (rs *Session) rtcpService(ti, td int64) {
 						rtpDiff = rtcpDiff
 					}
 					if rtpDiff > ssrcTimeout {
-						rs.streamsMapMutex.Lock()
-						delete(rs.streamsIn, idx)
-						rs.streamsMapMutex.Unlock()
+						str.streamStatus = isClosed
+						remove = true
 					}
 
 				case isClosing:
 					str.streamStatus = isClosed
 				case isClosed:
-					rs.streamsMapMutex.Lock()
-					delete(rs.streamsIn, idx)
-					rs.streamsMapMutex.Unlock()
+					remove = true
 				}
 				str.Unlock()
+				if remove {
+					rs.removeStream(rs.streamsIn, entry)
+				}
 			}
 
 			var rc *CtrlPacket
 			var streamForRR *SsrcStream
 			var outputSenders int
 
-			rs.streamsMapMutex.RLock()
-			streamsOut := rs.streamsOut
-			rs.streamsMapMutex.RUnlock()
-
-			for idx, str := range streamsOut {
+			for _, entry := range streamsOut {
+				str := entry.stream
 				str.Lock()
 				switch str.streamStatus {
 				case active:
@@ -202,9 +231,9 @@ func (rs *Session) rtcpService(ti, td int64) {
 				case isClosing:
 					str.streamStatus = isClosed
 				case isClosed:
-					rs.streamsMapMutex.Lock()
-					delete(rs.streamsOut, idx)
-					rs.streamsMapMutex.Unlock()
+					str.Unlock()
+					rs.removeStream(rs.streamsOut, entry)
+					continue
 				}
 				str.Unlock()
 			}
@@ -249,7 +278,8 @@ func (rs *Session) rtcpService(ti, td int64) {
 			// send XR Ref tstamp for each active receiver
 			// https://datatracker.ietf.org/doc/html/rfc3611#section-4.4
 			ts := time.Now().UnixNano()
-			for _, str := range streamsIn {
+			for _, entry := range streamsIn {
+				str := entry.stream
 				str.Lock()
 				if str.streamStatus == active {
 					rc, rcOffset := newCtrlPacket()
@@ -272,7 +302,8 @@ func (rs *Session) rtcpService(ti, td int64) {
 			rc, rcOffset := newCtrlPacket()
 			rc.SetType(0, RtcpXr)
 			rc.addHeaderSsrc(rcOffset, 0)
-			for _, str := range streamsOut {
+			for _, entry := range streamsOut {
+				str := entry.stream
 				str.Lock()
 				if str.streamStatus == active {
 					if ssrc == 0 {

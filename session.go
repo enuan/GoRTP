@@ -1112,20 +1112,18 @@ func (rs *Session) GetStats() SessionStats {
 		Tstamp: time.Now(),
 	}
 
-	rs.streamsMapMutex.RLock()
-	defer rs.streamsMapMutex.RUnlock()
-
-	if len(rs.streamsIn) > 0 {
-		stats.Inbound = make([]StreamStats, 0, len(rs.streamsIn))
-		for _, str := range rs.streamsIn {
-			stats.Inbound = append(stats.Inbound, buildStreamStats(str))
+	inbound, outbound := rs.snapshotStreams()
+	if len(inbound) > 0 {
+		stats.Inbound = make([]StreamStats, 0, len(inbound))
+		for _, entry := range inbound {
+			stats.Inbound = append(stats.Inbound, buildStreamStats(entry.stream))
 		}
 	}
 
-	if len(rs.streamsOut) > 0 {
-		stats.Outbound = make([]StreamStats, 0, len(rs.streamsOut))
-		for _, str := range rs.streamsOut {
-			stats.Outbound = append(stats.Outbound, buildStreamStats(str))
+	if len(outbound) > 0 {
+		stats.Outbound = make([]StreamStats, 0, len(outbound))
+		for _, entry := range outbound {
+			stats.Outbound = append(stats.Outbound, buildStreamStats(entry.stream))
 		}
 	}
 
